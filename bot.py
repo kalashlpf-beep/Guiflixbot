@@ -1,5 +1,7 @@
 import os
 import asyncio
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 
@@ -32,6 +34,15 @@ def main():
     app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & (filters.VIDEO | filters.Document.VIDEO), handle_video))
     app.run_polling()
 
+def keep_alive():
+    port = int(os.environ.get("PORT", 10000))
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200); self.end_headers(); self.wfile.write(b"GuiFlix Bot is running")
+        def log_message(self, *a): pass
+    HTTPServer(("0.0.0.0", port), H).serve_forever()
+
 if __name__ == "__main__":
+    threading.Thread(target=keep_alive, daemon=True).start()
     asyncio.set_event_loop(asyncio.new_event_loop())
     main()
