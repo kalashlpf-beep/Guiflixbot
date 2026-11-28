@@ -1,72 +1,109 @@
 import os
-import asyncio
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+import hashlib
+import mimetypes
+from aiohttp import web
+from pyrogram import Client, filters
+from pyrogram.types import Message
 
-TOKEN = os.environ.get("BOT_TOKEN")
+API_ID = int(os.environ.get("API_ID", "0"))
+API_HASH = os.environ.get("API_HASH", "")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+BASE_URL = os.environ.get("RENDER_EXTERNAL_URL", "https://guiflixbot-web.onrender.com").rstrip("/")
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    msg = update.message or update.channel_post
-    if msg:
-        await msg.reply_text("Transfère-moi une vidéo de ton canal, je te donne le lien pour GuiFlix.")
+def make_hash(chat_id, msg_id):
+    raw = f"{chat_id}:{msg_id}:{BOT_TOKEN}"
+    return hashlib.md5(raw.encode()).hexdigest()[:12]
 
-async def handle_video(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    msg = update.message or update.channel_post
-    if not msg:
+app = Client("guiflixbot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
+
+@app.on_message(filters.command("start"))
+async def start(client, message: Message):
+    await message.reply_text("Envoie-moi une vidéo, même transférée, même privée, même 1h. Je te donne le lien pour GuiFlix.")
+
+@app.on_message(filters.video | filters.document | filters.audio)
+async def handle_file(client, message: Message):
+    media = message.video or message.document or message.audio
+    if not media:
         return
-    video = msg.video or msg.document
-    if not video:
-        return
+    chat_id = message.chat.id
+    msg_id = message.id
+    file_name = getattr(media, "file_name", None) or "video.mp4"
+    file_name = file_name.replace(" ", "_")
+    h = make_hash(chat_id, msg_id)
+    link = f"{BASE_URL}/{chat_id}/{msg_id}/{file_name}?hash={h}"
+    html = f'<video controls width="100%"><source src="{link}" type="video/mp4"></video>'
+    await message.reply_text(f"✅ {file_name}\n\n🔗 LIEN :\n{link}\n\n🧩 HTML :\n{html}")
 
-    title = msg.caption or "Ma vidéo GuiFlix"
+async def stream_handler(request):
+    try:
+        chat_id = int(request.match_info["chat_id"])
+        msg_id = int(request.match_info["msg_id"])
+        h = request.query.get("hash", "")
+        if h != make_hash(chat_id, msg_id):
+            return web.Response(text="Lien invalide", status=403)
+        message = await app.get_messages(chat_id, msg_id)
+        media = message.video or message.document or message.audio
+        if not media:
+            return web.Response(text="Fichier non trouvé", status=404)
+        file_size = media.file_size
+        file_name = request.match_info["filename"]
+        mime = mimetypes.guess_type(file_name)[0] or "video/mp4"
+        range_header = request.headers.get("Range", "")
+        start = 0
+        end = file_size - 1
+        status = 200
+        if range_header.startswith("bytes="):
+            try:
+                parts = range_header[6:].split("-")
+                start = int(parts[0]) if parts[0] else 0
+                if parts[1]:
+                    end = int(parts[1])
+                status = 206
+            except:
+                pass
+        headers = {
+            "Content-Type": mime,
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(end - start + 1),
+            "Content-Disposition": f'inline; filename="{file_name}"',
+        }
+        if status == 206:
+            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        resp = web.StreamResponse(status=status, headers=headers)
+        await resp.prepare(request)
+        offset = start
+        async for chunk in app.stream_media(message, chunk_size=1024*1024, offset=offset):
+            if offset > end:
+                break
+            if offset + len(chunk) - 1 > end:
+                chunk = chunk[:end - offset + 1]
+            await resp.write(chunk)
+            offset += len(chunk)
+            if offset > end:
+                break
+        await resp.drain()
+        return resp
+    except Exception as e:
+        return web.Response(text=f"Erreur: {e}", status=500)
 
-    # On prend d'où vient la vidéo, pas la vidéo elle-même
-    # Comme ça pas de limite de 20 Mo, pas de téléchargement, pas de coupure
-    chat = msg.forward_from_chat
-    msg_id = msg.forward_from_message_id
+async def index(request):
+    return web.Response(text="GuiFlix Bot is running")
 
-    if not chat or not msg_id:
-        await msg.reply_text("⚠️ Transfère la vidéo directement depuis ton canal GUI FLIX, pas en l'envoyant comme un nouveau fichier. Sinon je ne peux pas retrouver le lien.")
-        return
+async def run_web():
+    webapp = web.Application()
+    webapp.router.add_get("/", index)
+    webapp.router.add_get("/{chat_id}/{msg_id}/{filename}", stream_handler)
+    runner = web.AppRunner(webapp)
+    await runner.setup()
+    port = int(os.environ.get("PORT", "10000"))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
 
-    # Lien Telegram du message d'origine
-    if chat.username:
-        # Canal public
-        post_id = f"{chat.username}/{msg_id}"
-        tme_link = f"https://t.me/{chat.username}/{msg_id}"
-    else:
-        # Canal privé : on enlève le -100
-        clean_id = str(chat.id).replace("-100", "")
-        post_id = f"c/{clean_id}/{msg_id}"
-        tme_link = f"https://t.me/c/{clean_id}/{msg_id}"
-
-    # Code à coller dans ton site GuiFlix - c'est Telegram lui-même qui affiche la vidéo
-    html = f'<script async src="https://telegram.org/js/telegram-widget.js?22" data-telegram-post="{post_id}" data-width="100%"></script>'
-
-    text = f"✅ {title}\n\n🔗 LIEN :\n{tme_link}\n\n🧩 HTML à coller dans GuiFlix :\n{html}\n\n💡 Astuce : ce lien marche même pour 1h, car on ne télécharge rien."
-    await msg.reply_text(text)
-
-def main():
-    app = Application.builder().token(TOKEN).build()
-    app.add_handler(CommandHandler("start", start))
-    app.add_handler(MessageHandler(filters.VIDEO | filters.Document.ALL, handle_video))
-    app.add_handler(MessageHandler(filters.UpdateType.CHANNEL_POST & (filters.VIDEO | filters.Document.ALL), handle_video))
-    app.run_polling(drop_pending_updates=True, allowed_updates=Update.ALL_TYPES)
-
-class H(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"GuiFlix Bot is running")
-    def log_message(self, *a): pass
-
-def keep_alive():
-    port = int(os.environ.get("PORT", 10000))
-    HTTPServer(("0.0.0.0", port), H).serve_forever()
+async def main():
+    await app.start()
+    await run_web()
+    await app.idle()
 
 if __name__ == "__main__":
-    threading.Thread(target=keep_alive, daemon=True).start()
-    asyncio.set_event_loop(asyncio.new_event_loop())
-    main()
+    import asyncio
+    asyncio.get_event_loop().run_until_complete(main())
