@@ -20,6 +20,10 @@ app = Client("guiflixbot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN
 async def start(client, message: Message):
     await message.reply_text("Envoie-moi une vidéo, même transférée, même privée, même 1h. Je te donne le lien pour GuiFlix.")
 
+@app.on_message()
+async def debug_all(client, message: Message):
+    print(f"MSG RECU de {message.chat.id}: {message.text}", flush=True)
+
 @app.on_message(filters.video | filters.document | filters.audio)
 async def handle_file(client, message: Message):
     media = message.video or message.document or message.audio
@@ -100,8 +104,16 @@ async def run_web():
     await site.start()
 
 async def main():
-    await app.start()
+    print(f"DEBUG API_ID={API_ID} HASH_LEN={len(API_HASH)} TOKEN_LEN={len(BOT_TOKEN)}", flush=True)
+    try:
+        await app.start()
+        me = await app.get_me()
+        print(f"BOT CONNECTE : @{me.username} id={me.id}", flush=True)
+    except Exception as e:
+        print(f"ERREUR START BOT : {e}", flush=True)
+        raise
     await run_web()
+    print("WEB OK - BOT EN ATTENTE DE MESSAGES...", flush=True)
     await idle()
     await app.stop()
 
