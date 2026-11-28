@@ -106,6 +106,13 @@ async def run_web():
 async def main():
     print(f"DEBUG API_ID={API_ID} HASH_LEN={len(API_HASH)} TOKEN_LEN={len(BOT_TOKEN)}", flush=True)
     try:
+        import aiohttp
+        async with aiohttp.ClientSession() as s:
+            async with s.get(f"https://api.telegram.org/bot{BOT_TOKEN}/deleteWebhook?drop_pending_updates=true") as r:
+                print(f"DELETE WEBHOOK: {await r.text()}", flush=True)
+    except Exception as e:
+        print(f"WEBHOOK ERR: {e}", flush=True)
+    try:
         await app.start()
         me = await app.get_me()
         print(f"BOT CONNECTE : @{me.username} id={me.id}", flush=True)
