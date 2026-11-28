@@ -2,7 +2,7 @@ import os
 import hashlib
 import mimetypes
 from aiohttp import web
-from pyrogram import Client, filters
+from pyrogram import Client, filters, idle
 from pyrogram.types import Message
 
 API_ID = int(os.environ.get("API_ID", "0"))
@@ -102,7 +102,8 @@ async def run_web():
 async def main():
     await app.start()
     await run_web()
-    await app.idle()
+    await idle()
+    await app.stop()
 
 if __name__ == "__main__":
     import asyncio
